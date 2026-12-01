@@ -33,10 +33,45 @@ const marketReorderRules = [
   body('marketIds.*').isMongoId().withMessage('Invalid market ID'),
 ];
 
+const customerProfileRules = [
+  body('fullName').trim().isLength({ min: 2, max: 100 }).withMessage('Full name must be 2 to 100 characters'),
+  body('username').trim().matches(/^[A-Za-z0-9_.-]{3,40}$/).withMessage('Username must be 3 to 40 valid characters'),
+  body('email').trim().isEmail().withMessage('Valid email is required').normalizeEmail(),
+  body('phoneNumber')
+    .optional({ values: 'falsy' })
+    .trim()
+    .matches(/^[+0-9 ()-]{7,20}$/)
+    .withMessage('Phone number format is invalid'),
+  body('ownerName').optional({ values: 'falsy' }).trim().isLength({ min: 2, max: 10 }),
+];
+const customerCreateRules = [
+  ...customerProfileRules,
+  body('password')
+    .isLength({ min: 10, max: 128 })
+    .matches(/[a-z]/)
+    .matches(/[A-Z]/)
+    .matches(/\d/)
+    .matches(/[^A-Za-z0-9]/)
+    .withMessage('Password must be 10 to 128 characters and include uppercase, lowercase, a number, and a special character'),
+];
+const customerUpdateRules = [
+  ...customerProfileRules,
+  body('password')
+    .optional({ values: 'falsy' })
+    .isLength({ min: 10, max: 128 })
+    .matches(/[a-z]/)
+    .matches(/[A-Z]/)
+    .matches(/\d/)
+    .matches(/[^A-Za-z0-9]/)
+    .withMessage('Password must be 10 to 128 characters and include uppercase, lowercase, a number, and a special character'),
+];
+
 router.get('/dashboard', controller.dashboard);
 
 router.get('/users', controller.listUsers);
+router.post('/users', customerCreateRules, validate, controller.createCustomer);
 router.get('/users/:id', mongoId(), validate, controller.getUser);
+router.put('/users/:id', [mongoId(), ...customerUpdateRules], validate, controller.updateCustomer);
 router.post('/users/:id/approve', mongoId(), validate, controller.approveUser);
 router.post('/users/:id/reject', mongoId(), validate, controller.rejectUser);
 router.post('/users/:id/block', mongoId(), validate, controller.blockUser);

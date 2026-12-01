@@ -5,6 +5,7 @@ const OtpVerification = require('../models/OtpVerification');
 const Settings = require('../models/Settings');
 const User = require('../models/User');
 const ApiError = require('../utils/apiError');
+const uniqueUsernameFromEmail = require('../utils/username');
 
 const OTP_ATTEMPT_LIMIT = 5;
 const OTP_RESEND_COOLDOWN_MS = 60 * 1000;
@@ -36,22 +37,6 @@ function addMinutes(date, minutes) {
 
 function addDays(date, days) {
   return new Date(date.getTime() + days * 24 * 60 * 60 * 1000);
-}
-
-async function uniqueUsernameFromEmail(email) {
-  const base =
-    email
-      .split('@')[0]
-      .replace(/[^a-z0-9_.-]/gi, '')
-      .toLowerCase()
-      .slice(0, 30) || 'user';
-  let username = base.length >= 3 ? base : `${base}user`;
-  let suffix = 1;
-  while (await User.exists({ username })) {
-    const tail = String(suffix++);
-    username = `${base.slice(0, Math.max(3, 38 - tail.length))}${tail}`;
-  }
-  return username;
 }
 
 async function assertOtpRequestAllowed({ email, purpose, ipAddress }) {

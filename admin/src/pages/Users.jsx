@@ -8,6 +8,8 @@ export default function Users() {
   const [search, setSearch] = useState('');
   const [rechargeUser, setRechargeUser] = useState(null);
   const [confirmAction, setConfirmAction] = useState(null);
+  const [customerDialog, setCustomerDialog] = useState(null);
+  const [successMessage, setSuccessMessage] = useState('');
   const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ['admin-users', search],
     queryFn: async () => (await api.get('/admin/users', { params: { search } })).data.data.users,
@@ -15,6 +17,17 @@ export default function Users() {
   const action = useMutation({
     mutationFn: async ({ id, type }) => api.post(`/admin/users/${id}/${type}`),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['admin-users'] }),
+  });
+  const saveCustomer = useMutation({
+    mutationFn: async ({ id, values }) =>
+      id ? api.put(`/users/${id}`, values) : api.post('/users', values),
+    onSuccess: (_response, variables) => {
+      setSuccessMessage(variables.id
+        ? 'Customer details updated.'
+        : 'Customer created. They can now sign in to Flutter using their email and password.');
+      setCustomerDialog(null);
+      qc.invalidateQueries({ queryKey: ['admin-users'] });
+    },
   });
 
   function runAction(user, type) {
@@ -31,7 +44,9 @@ export default function Users() {
       <div className="toolbar">
         <input aria-label="Search users by name, mobile, or username" placeholder="Search name/mobile/username" value={search} onChange={(e) => setSearch(e.target.value)} />
         <button onClick={() => refetch()} disabled={isFetching}>{isFetching ? 'Refreshing...' : 'Refresh'}</button>
+        <button className="primary" onClick={() => { saveCustomer.reset(); setSuccessMessage(''); setCustomerDialog({ user: null }); }}>Add Customer</button>
       </div>
+      {successMessage && <div className="alert success">{successMessage}</div>}
       <UserAlerts
         isError={isError}
         error={error}
@@ -44,7 +59,16 @@ export default function Users() {
         isError={isError}
         onAction={runAction}
         onRecharge={setRechargeUser}
+        onEdit={(user) => { saveCustomer.reset(); setSuccessMessage(''); setCustomerDialog({ user }); }}
       />
+      {customerDialog && (
+        <CustomerModal
+          user={customerDialog.user}
+          mutation={saveCustomer}
+          onClose={() => setCustomerDialog(null)}
+          onSave={(values) => saveCustomer.mutate({ id: customerDialog.user?.id, values })}
+        />
+      )}
       {rechargeUser && <RechargeModal user={rechargeUser} onClose={() => setRechargeUser(null)} />}
       {confirmAction && (
         <ConfirmActionModal
@@ -69,7 +93,7 @@ function UserAlerts({ isError, error, onRetry, actionError }) {
   );
 }
 
-function UsersTable({ users, isLoading, isError, onAction, onRecharge }) {
+function UsersTable({ users, isLoading, isError, onAction, onRecharge, onEdit }) {
   const rows = users || [];
   return (
     <div className="table-wrap">
@@ -78,14 +102,14 @@ function UsersTable({ users, isLoading, isError, onAction, onRecharge }) {
         <tbody>
           {isLoading && <tr><td colSpan="9">Loading...</td></tr>}
           {!isLoading && !isError && !rows.length && <tr><td colSpan="9">No registered users found.</td></tr>}
-          {!isError && rows.map((user) => <UserRow key={user.id} user={user} onAction={onAction} onRecharge={onRecharge} />)}
+          {!isError && rows.map((user) => <UserRow key={user.id} user={user} onAction={onAction} onRecharge={onRecharge} onEdit={onEdit} />)}
         </tbody>
       </table>
     </div>
   );
 }
 
-function UserRow({ user, onAction, onRecharge }) {
+function UserRow({ user, onAction, onRecharge, onEdit }) {
   return (
     <tr>
       <td><strong>{user.fullName}</strong><br /><span className="muted">{user.email}</span></td>
@@ -97,15 +121,16 @@ function UserRow({ user, onAction, onRecharge }) {
       <td><Badge value={`${user.accessStatus?.subscriptionType || user.subscriptionType} ${user.accessStatus?.subscriptionStatus || ''}`} /></td>
       <td>{user.activeDeviceIdMasked ? <><Badge value="Active Device" /><br /><span className="muted">{user.activeDeviceIdMasked}</span></> : <Badge value="Not Bound" />}</td>
       <td className="actions">
-        <UserActionButtons user={user} onAction={onAction} onRecharge={onRecharge} />
+        <UserActionButtons user={user} onAction={onAction} onRecharge={onRecharge} onEdit={onEdit} />
       </td>
     </tr>
   );
 }
 
-function UserActionButtons({ user, onAction, onRecharge }) {
+function UserActionButtons({ user, onAction, onRecharge, onEdit }) {
   return (
     <>
+      <button onClick={() => onEdit(user)}>Edit</button>
       {user.approvalStatus !== 'APPROVED' && <button onClick={() => onAction(user, 'approve')}>Approve</button>}
       {user.entryAccessBlocked ? (
         <button onClick={() => onAction(user, 'unblock')}>Unblock</button>
@@ -115,6 +140,115 @@ function UserActionButtons({ user, onAction, onRecharge }) {
       <button onClick={() => onAction(user, 'reset-device')}>Reset Device Login</button>
       <button className="primary" onClick={() => onRecharge(user)}>Recharge</button>
     </>
+  );
+}
+
+function CustomerModal({ user, mutation, onClose, onSave }) {
+  const [form, setForm] = useState({
+    fullName: user?.fullName || '',
+    ownerName: user?.ownerName || '',
+    username: user?.username || '',
+    email: user?.email || '',
+    phoneNumber: user?.phoneNumber || '',
+    password: '',
+    confirmPassword: '',
+  });
+  const [formError, setFormError] = useState('');
+  const [usernameEdited, setUsernameEdited] = useState(Boolean(user));
+
+  function suggestUsername(email) {
+    const username = email
+      .split('@')[0]
+      .toLowerCase()
+      .replace(/[^a-z0-9_.-]/g, '')
+      .slice(0, 40);
+    return username.length >= 3 ? username : `${username}user`.slice(0, 40);
+  }
+
+  function submit(event) {
+    event.preventDefault();
+    setFormError('');
+    if (form.password) {
+      const strongPassword = form.password.length >= 8
+        && /[a-z]/.test(form.password)
+        && /[A-Z]/.test(form.password)
+        && /\d/.test(form.password)
+        && /[^A-Za-z0-9]/.test(form.password);
+      if (!strongPassword) {
+        setFormError('Use at least 8 characters with uppercase, lowercase, a number, and a symbol.');
+        return;
+      }
+      if (form.password !== form.confirmPassword) {
+        setFormError('Passwords do not match.');
+        return;
+      }
+    }
+    const values = { ...form };
+    delete values.confirmPassword;
+    if (!values.password) delete values.password;
+    onSave(values);
+  }
+
+  return (
+    <div className="modal-backdrop">
+      <form className="modal" onSubmit={submit}>
+        <h2>{user ? 'Edit Customer' : 'Add Customer'}</h2>
+        <label>Full Name<input required minLength="2" maxLength="100" value={form.fullName} onChange={(e) => setForm({ ...form, fullName: e.target.value })} /></label>
+        <label>Owner / Shop Name<input required minLength="2" maxLength="10" value={form.ownerName} onChange={(e) => setForm({ ...form, ownerName: e.target.value })} /></label>
+        <label>Email Address<input required type="email" value={form.email} onChange={(e) => setForm({
+          ...form,
+          email: e.target.value,
+          username: usernameEdited ? form.username : suggestUsername(e.target.value),
+        })} /></label>
+        <label>
+          Username
+          <input
+            required
+            minLength="3"
+            maxLength="40"
+            pattern="[A-Za-z0-9_.-]{3,40}"
+            value={form.username}
+            onChange={(e) => {
+              setUsernameEdited(true);
+              setForm({ ...form, username: e.target.value });
+            }}
+          />
+        </label>
+        <label>Mobile Number<input required type="tel" inputMode="numeric" pattern="[6-9][0-9]{9}" minLength="10" maxLength="10" value={form.phoneNumber} onChange={(e) => setForm({ ...form, phoneNumber: e.target.value })} /></label>
+        <label>
+          {user ? 'New Password (optional)' : 'Password'}
+          <input
+            type="password"
+            required={!user}
+            minLength="8"
+            maxLength="128"
+            autoComplete="new-password"
+            placeholder={user ? 'Leave blank to keep current password' : '8+ characters with upper/lowercase, number and symbol'}
+            value={form.password}
+            onChange={(e) => setForm({ ...form, password: e.target.value })}
+          />
+        </label>
+        <label>
+          Confirm Password{user ? ' (required when changing password)' : ''}
+          <input
+            type="password"
+            required={!user || Boolean(form.password)}
+            minLength="8"
+            maxLength="128"
+            autoComplete="new-password"
+            value={form.confirmPassword}
+            onChange={(e) => setForm({ ...form, confirmPassword: e.target.value })}
+          />
+        </label>
+        {(formError || mutation.error) && <div className="alert error">{formError || apiMessage(mutation.error)}</div>}
+        <div className="modal-actions">
+          <button type="button" onClick={onClose} disabled={mutation.isPending}>Cancel</button>
+          <button className="primary" type="submit" disabled={mutation.isPending}>
+            {mutation.isPending ? 'Saving...' : user ? 'Save Changes' : 'Create Customer'}
+          </button>
+        </div>
+      </form>
+    </div>
   );
 }
 

@@ -1,9 +1,11 @@
 const User = require('../models/User');
+const env = require('../config/env');
 const { recordAudit } = require('../services/audit.service');
 const ApiError = require('../utils/apiError');
 const asyncHandler = require('../utils/asyncHandler');
 const { getPagination, paginationMeta } = require('../utils/pagination');
 const { success } = require('../utils/response');
+const uniqueUsernameFromEmail = require('../utils/username');
 
 const listUsers = asyncHandler(async (req, res) => {
   const { page, limit, skip } = getPagination(req.query);
@@ -42,17 +44,28 @@ const getUser = asyncHandler(async (req, res) => {
 });
 
 const createUser = asyncHandler(async (req, res) => {
+  const now = new Date();
+  const trialEnd = new Date(now.getTime() + env.freeTrialDays * 24 * 60 * 60 * 1000);
   const user = new User({
     fullName: req.body.fullName,
-    username: req.body.username,
+    ownerName: req.body.ownerName,
+    username: req.body.username || (await uniqueUsernameFromEmail(req.body.email)),
     email: req.body.email,
-    phoneNumber: req.body.phoneNumber,
+    phoneNumber: req.body.phoneNumber || undefined,
     role: 'operator',
     assignedMarkets: req.body.assignedMarkets || [],
     isActive: req.body.isActive ?? true,
     emailVerified: true,
     approvalStatus: 'APPROVED',
+    approvedAt: now,
+    approvedBy: req.user._id,
     accountStatus: 'ACTIVE',
+    subscriptionType: 'TRIAL',
+    subscriptionStatus: 'ACTIVE',
+    subscriptionStartDate: now,
+    subscriptionExpiryDate: trialEnd,
+    trialStartDate: now,
+    trialEndDate: trialEnd,
     passwordHash: 'pending',
   });
   await user.setPassword(req.body.password);
@@ -81,6 +94,7 @@ const updateUser = asyncHandler(async (req, res) => {
 
   for (const field of [
     'fullName',
+    'ownerName',
     'username',
     'email',
     'phoneNumber',

@@ -165,12 +165,83 @@ const listUsers = asyncHandler(async (req, res) => {
   });
 });
 
+const createCustomer = asyncHandler(async (req, res) => {
+  const now = new Date();
+  const trialEnd = addDays(now, env.freeTrialDays);
+  const user = new User({
+    fullName: req.body.fullName,
+    ownerName: req.body.ownerName,
+    username: req.body.username,
+    email: req.body.email,
+    phoneNumber: req.body.phoneNumber,
+    role: 'operator',
+    emailVerified: true,
+    approvalStatus: 'APPROVED',
+    approvedAt: now,
+    approvedBy: req.user._id,
+    accountStatus: 'ACTIVE',
+    subscriptionType: 'TRIAL',
+    subscriptionStatus: 'ACTIVE',
+    subscriptionStartDate: now,
+    subscriptionExpiryDate: trialEnd,
+    trialStartDate: now,
+    trialEndDate: trialEnd,
+  });
+  await user.setPassword(req.body.password);
+  await user.save();
+  await recordAudit({
+    req,
+    user: req.user,
+    action: 'user_creation',
+    module: 'admin_users',
+    recordId: user._id,
+    newValue: user.toSafeObject(),
+  });
+  return success(res, {
+    statusCode: 201,
+    message: 'Customer created',
+    data: { user: serializeUser(user) },
+  });
+});
+
 const getUser = asyncHandler(async (req, res) => {
   const user = await User.findOne({ _id: req.params.id, role: { $ne: 'admin' }, isDeleted: { $ne: true } })
     .populate('assignedMarkets', 'name code')
     .select('+loginHistory');
   if (!user) throw ApiError.notFound('Customer not found');
   return success(res, { data: { user: serializeUser(user) } });
+});
+
+const updateCustomer = asyncHandler(async (req, res) => {
+  const user = await User.findOne({
+    _id: req.params.id,
+    role: { $ne: 'admin' },
+    isDeleted: { $ne: true },
+  }).select('+passwordHash +refreshTokenHash');
+  if (!user) throw ApiError.notFound('Customer not found');
+  const previousValue = user.toSafeObject();
+
+  for (const field of ['fullName', 'ownerName', 'username', 'email', 'phoneNumber']) {
+    if (req.body[field] !== undefined) user[field] = req.body[field];
+  }
+  if (req.body.password) {
+    await user.setPassword(req.body.password);
+    user.refreshTokenHash = undefined;
+  }
+  await user.save();
+  await recordAudit({
+    req,
+    user: req.user,
+    action: 'user_update',
+    module: 'admin_users',
+    recordId: user._id,
+    previousValue,
+    newValue: user.toSafeObject(),
+  });
+  return success(res, {
+    message: 'Customer updated',
+    data: { user: serializeUser(user) },
+  });
 });
 
 async function updateUserState(req, res, fields, action, message) {
@@ -633,7 +704,9 @@ const updateAdminSettings = asyncHandler(async (req, res) => {
 module.exports = {
   dashboard,
   listUsers,
+  createCustomer,
   getUser,
+  updateCustomer,
   approveUser,
   rejectUser,
   blockUser,
