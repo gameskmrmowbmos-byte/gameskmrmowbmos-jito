@@ -116,7 +116,7 @@ class NewEntryController extends AutoDisposeAsyncNotifier<NewEntryData> {
             ownerName: ref.read(authProvider).user?.ownerName,
           );
           printed = true;
-          debugPrint('[PRINT] Physical print operation completed');
+          debugPrint('[PRINT] Print job queued');
         } on Object catch (error, stackTrace) {
           printError = error;
           printStackTrace = stackTrace;

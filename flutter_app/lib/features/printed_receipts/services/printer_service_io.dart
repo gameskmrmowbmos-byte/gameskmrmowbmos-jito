@@ -8,18 +8,23 @@ import 'package:matka_management/features/printed_receipts/services/printer_serv
 import 'package:permission_handler/permission_handler.dart';
 
 class PrinterService {
-  PrinterService() : _bluetoothManager = BluetoothManager.instance;
+  PrinterService() : _bluetoothManager = BluetoothManager.instance {
+    _bluetoothStateSubscription ??= _bluetoothManager.state.listen((state) {
+      if (state != BluetoothManager.CONNECTED) {
+        _connectedBluetoothAddress = null;
+      }
+    });
+  }
 
   final BluetoothManager _bluetoothManager;
   static bool _bluetoothPermissionsReady = false;
+  static String? _connectedBluetoothAddress;
+  static StreamSubscription<int?>? _bluetoothStateSubscription;
 
   /// Printers discovered from the printer settings screen.
   final Map<String, BluetoothDevice> _discoveredPrinters = {};
 
-  /// Ensures that only one Bluetooth print operation runs at a time.
-  ///
-  /// This is static because BluetoothManager.instance is shared by all
-  /// PrinterService instances.
+  /// Keeps Bluetooth submissions ordered across all service instances.
   static Future<void> _printQueue = Future<void>.value();
 
   Stream<List<DiscoveredBluetoothPrinter>> get bluetoothPrinters =>
@@ -93,15 +98,14 @@ class PrinterService {
   }
 
   Future<void> stopBluetoothScan() async {
+    final scanning = await _bluetoothManager.isScanning.first;
+    if (!scanning) return;
+
     try {
       await _bluetoothManager.stopScan();
     } catch (_) {
       // Ignore scan-stop errors.
     }
-
-    await Future<void>.delayed(
-      const Duration(milliseconds: 300),
-    );
   }
 
   Future<void> printBytes(
@@ -133,16 +137,7 @@ class PrinterService {
   /// This is important because every PrinterService uses the same
   /// BluetoothManager.instance.
   ///
-  /// Example:
-  ///
-  /// Receipt 1 starts
-  /// Receipt 2 waits
-  /// Receipt 3 waits
-  ///
-  /// Receipt 1 finishes
-  /// Receipt 2 starts
-  /// Receipt 2 finishes
-  /// Receipt 3 starts
+  /// The Bluetooth plugin serializes the queued writes on its native worker.
   Future<void> _queueBluetoothPrint(
     PrinterConfiguration printer,
     List<int> bytes,
@@ -195,107 +190,64 @@ class PrinterService {
 
     await stopBluetoothScan();
 
-    // Normal printing uses the saved address directly; discovery belongs to
-    // Printer Settings and is only used when its cached device is available.
-    final bluetoothDevice = BluetoothDevice()
-      ..name = device?.name ?? printer.name
-      ..address = device?.address ?? targetAddress
-      ..type = device?.type ?? 0
-      ..connected = false;
-    debugPrint('[PRINT] Starting Bluetooth connection');
+    if (_connectedBluetoothAddress == normalizedTarget) {
+      debugPrint('[PRINT] Reusing Bluetooth connection');
+    } else {
+      // Normal printing uses the saved address directly; discovery belongs to
+      // Printer Settings and is only used when its cached device is available.
+      final bluetoothDevice = BluetoothDevice()
+        ..name = device?.name ?? printer.name
+        ..address = device?.address ?? targetAddress
+        ..type = device?.type ?? 0
+        ..connected = false;
+      debugPrint('[PRINT] Starting Bluetooth connection');
 
-    /*
-     * Close any previous connection before starting a new one.
-     *
-     * Because _queueBluetoothPrint() serializes all print operations,
-     * this should not interrupt another receipt.
-     */
-    try {
-      await _bluetoothManager.disconnect();
-    } catch (_) {
-      // No existing connection.
+      dynamic connectResult;
+
+      try {
+        connectResult =
+            await _bluetoothManager.connect(bluetoothDevice).timeout(
+                  const Duration(seconds: 10),
+                );
+      } on TimeoutException {
+        throw StateError(
+          'Bluetooth connection timed out.\n\n'
+          'Printer: ${printer.name}\n'
+          'Address: $targetAddress',
+        );
+      } catch (error) {
+        throw StateError(
+          'Bluetooth connection failed: $error',
+        );
+      }
+
+      if (connectResult is bool && connectResult == false) {
+        throw StateError(
+          'Bluetooth connection was rejected by the printer.',
+        );
+      }
+      _connectedBluetoothAddress = normalizedTarget;
+      debugPrint('[PRINT] Bluetooth connection requested');
     }
 
-    /*
-     * CONNECT
-     */
-    dynamic connectResult;
-
+    // The plugin queues connect and writeData on the same serial worker.
     try {
-      connectResult = await _bluetoothManager.connect(bluetoothDevice).timeout(
-            const Duration(seconds: 10),
-          );
-    } on TimeoutException {
-      throw StateError(
-        'Bluetooth connection timed out.\n\n'
-        'Printer: ${printer.name}\n'
-        'Address: $targetAddress',
-      );
-    } catch (error) {
-      throw StateError(
-        'Bluetooth connection failed: $error',
-      );
-    }
-
-    /*
-     * Some versions return a boolean.
-     * Treat only an explicit false as failure.
-     */
-    if (connectResult is bool && connectResult == false) {
-      throw StateError(
-        'Bluetooth connection was rejected by the printer.',
-      );
-    }
-    debugPrint('[PRINT] Bluetooth connected');
-
-    /*
-     * Give the SPP connection a moment to become ready.
-     */
-    await Future<void>.delayed(
-      const Duration(milliseconds: 200),
-    );
-
-    try {
-      /*
-       * SEND ESC/POS RECEIPT
-       */
       debugPrint('[PRINT] Writing receipt bytes');
       await _bluetoothManager.writeData(bytes).timeout(
             const Duration(seconds: 10),
           );
-      debugPrint('[PRINT] Receipt bytes written');
+      debugPrint('[PRINT] Receipt bytes queued');
     } on TimeoutException {
+      _connectedBluetoothAddress = null;
       throw StateError(
         'Bluetooth printer accepted the connection '
         'but writing the receipt timed out.',
       );
     } catch (error) {
+      _connectedBluetoothAddress = null;
       throw StateError(
         'Failed to send data to Bluetooth printer: $error',
       );
-    } finally {
-      /*
-       * Give the Android Bluetooth layer time to flush the data.
-       */
-      await Future<void>.delayed(
-        const Duration(milliseconds: 600),
-      );
-
-      /*
-       * Disconnect after the complete ticket has been transmitted.
-       */
-      try {
-        debugPrint('[PRINT] Disconnecting Bluetooth');
-        await _bluetoothManager.disconnect();
-        debugPrint('[PRINT] Bluetooth disconnected');
-      } catch (_) {
-        // Ignore disconnect errors.
-      }
-
-      /*
-       * Allow the Bluetooth socket to settle before the next queued
-       * receipt starts.
-       */
     }
   }
 
@@ -360,14 +312,7 @@ class PrinterService {
   }
 
   Future<void> dispose() async {
-    /*
-     * Do NOT disconnect the shared BluetoothManager here.
-     *
-     * A CustomerParchiPrintSession can be disposed while another
-     * queued print operation is running.
-     *
-     * The active print operation itself handles disconnecting.
-     */
+    // Keep the active connection warm so the next receipt can print promptly.
     try {
       await stopBluetoothScan();
     } catch (_) {}

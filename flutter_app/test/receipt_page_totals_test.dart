@@ -3,7 +3,36 @@ import 'package:matka_management/features/entries/data/receipt_models.dart';
 import 'package:matka_management/features/printed_receipts/services/escpos_receipt_builder.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   group('receipt page totals', () {
+    test('receipt builder creates raster output from a receipt', () async {
+      final detail = ReceiptDetail.fromJson({
+        'data': {
+          'receipt': {
+            '_id': 'receipt',
+            'receiptNumber': 'R1',
+            'session': 'Open',
+          },
+          'items': [
+            {
+              '_id': 'item',
+              'type': 'Single',
+              'number': '12',
+              'amount': 10,
+            },
+          ],
+        },
+      });
+
+      final bytes = await EscPosReceiptBuilder().buildReceipt(
+        detail,
+        marketName: 'Test Market',
+      );
+
+      expect(bytes, isNotEmpty);
+    });
+
     test('split receipts keep their own total on each page', () {
       final items = List.generate(
         11,

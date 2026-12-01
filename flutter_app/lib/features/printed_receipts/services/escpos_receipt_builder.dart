@@ -1,4 +1,3 @@
-import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:esc_pos_utils/esc_pos_utils.dart';
@@ -353,13 +352,23 @@ String _parchiNoForPage(String parchiNo, int pageIndex) {
 }
 
 class EscPosReceiptBuilder {
+  static CapabilityProfile? _cachedProfile;
+
+  Future<CapabilityProfile> _loadProfile() async {
+    final cached = _cachedProfile;
+    if (cached != null) return cached;
+    final profile = await CapabilityProfile.load();
+    _cachedProfile = profile;
+    return profile;
+  }
+
   Future<List<int>> buildReceipt(
     ReceiptDetail detail, {
     String? overrideParchiNo,
     String? marketName,
     String? ownerName,
   }) async {
-    final profile = await CapabilityProfile.load();
+    final profile = await _loadProfile();
     final generator = Generator(PaperSize.mm58, profile);
     final receipt = detail.receipt;
     final bytes = <int>[];
@@ -407,7 +416,7 @@ class EscPosReceiptBuilder {
   }
 
   Future<List<int>> buildTestPrint(String printerName) async {
-    final profile = await CapabilityProfile.load();
+    final profile = await _loadProfile();
     final generator = Generator(PaperSize.mm80, profile);
     return [
       ...generator.text(
@@ -509,16 +518,23 @@ Future<image_lib.Image> _buildReceiptImage({
 
   final picture = recorder.endRecording();
   final uiImage = await picture.toImage(_receiptImageWidth.round(), height);
-  final byteData = await uiImage.toByteData(format: ui.ImageByteFormat.png);
+  final byteData = await uiImage.toByteData(format: ui.ImageByteFormat.rawRgba);
   picture.dispose();
   uiImage.dispose();
 
-  final pngBytes = byteData?.buffer.asUint8List() ?? Uint8List(0);
-  final image = image_lib.decodePng(pngBytes);
-  if (image == null) {
+  if (byteData == null) {
     throw StateError('Receipt image could not be generated');
   }
-  return image;
+  final rgbaBytes = byteData.buffer.asUint8List(
+    byteData.offsetInBytes,
+    byteData.lengthInBytes,
+  );
+  return image_lib.Image.fromBytes(
+    _receiptImageWidth.round(),
+    height,
+    rgbaBytes,
+    format: image_lib.Format.rgba,
+  );
 }
 
 double _layoutReceiptImage({

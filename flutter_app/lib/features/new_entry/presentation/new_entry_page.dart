@@ -749,6 +749,8 @@ class _NewEntryPageState extends ConsumerState<NewEntryPage> {
   final _autoSearch = TextEditingController();
   final ValueNotifier<TextEditingController?> _activeKeypadControllerNotifier =
       ValueNotifier<TextEditingController?>(null);
+  final ValueNotifier<int> _manualEntryRevision = ValueNotifier<int>(0);
+  Timer? _draftSaveTimer;
 
   ReceiptMarket? _market;
   List<ReceiptMarket> _markets = const [];
@@ -1316,37 +1318,8 @@ class _NewEntryPageState extends ConsumerState<NewEntryPage> {
 
   @override
   void dispose() {
-    // Save draft BEFORE calling super.dispose (ref becomes invalid after)
-    try {
-      final draftEntries = _manualEntries
-          .map((e) => BetEntryData(
-                number: e.number.text,
-                amount: e.amount.text,
-                isJackpot: !_canUseJackpotForManualNumber(
-                  e.number.text,
-                  e.sessionOverride ?? _session,
-                )
-                    ? false
-                    : e.isJackpot,
-                jackpotEntries: List<JackpotEntryData>.generate(
-                  e.jackpotRowCount,
-                  (index) => JackpotEntryData(
-                    number: e.jackpotNumbers[index].text.trim(),
-                    amount: e.jackpotAmounts[index].text.trim(),
-                  ),
-                ),
-                sessionOverride: _session == 'Close' ? null : e.sessionOverride,
-              ))
-          .toList();
-      ref.read(newEntryDraftProvider.notifier).updateDraft(NewEntryDraftState(
-            market: _market,
-            session: _session,
-            isOtc: _hasAnyOtcPage,
-            otcPages: _activeOtcPages,
-            localParchiCounters: _localParchiCounters,
-            manualEntries: draftEntries,
-          ));
-    } catch (_) {}
+    _draftSaveTimer?.cancel();
+    unawaited(_saveCurrentDraft());
 
     for (final entry in _manualEntries) {
       entry.dispose();
@@ -1356,6 +1329,7 @@ class _NewEntryPageState extends ConsumerState<NewEntryPage> {
     }
     _autoSearch.dispose();
     _activeKeypadControllerNotifier.dispose();
+    _manualEntryRevision.dispose();
     super.dispose();
   }
 
@@ -1420,18 +1394,32 @@ class _NewEntryPageState extends ConsumerState<NewEntryPage> {
         .toList();
   }
 
+  NewEntryDraftState _currentDraftState() => NewEntryDraftState(
+        userId: ref.read(authProvider).user?.id,
+        market: _market,
+        session: _session,
+        isOtc: _hasAnyOtcPage,
+        otcPages: _activeOtcPages,
+        localParchiCounters: Map<String, int>.from(_localParchiCounters),
+        manualEntries: _draftManualEntries(),
+      );
+
   void _persistCurrentDraft() {
-    unawaited(
-      ref.read(newEntryDraftProvider.notifier).updateDraft(NewEntryDraftState(
-            userId: ref.read(authProvider).user?.id,
-            market: _market,
-            session: _session,
-            isOtc: _hasAnyOtcPage,
-            otcPages: _activeOtcPages,
-            localParchiCounters: Map<String, int>.from(_localParchiCounters),
-            manualEntries: _draftManualEntries(),
-          )),
+    _draftSaveTimer?.cancel();
+    _draftSaveTimer = Timer(
+      const Duration(milliseconds: 250),
+      () => unawaited(_saveCurrentDraft()),
     );
+  }
+
+  Future<void> _saveCurrentDraft() async {
+    try {
+      await ref
+          .read(newEntryDraftProvider.notifier)
+          .updateDraft(_currentDraftState());
+    } on Object catch (error, stackTrace) {
+      debugPrint('Draft save failed: $error\n$stackTrace');
+    }
   }
 
   void _syncOtcAvailability() {
@@ -1474,10 +1462,9 @@ class _NewEntryPageState extends ConsumerState<NewEntryPage> {
   }
 
   void _handleManualEntriesChanged() {
-    setState(() {
-      _clearDisallowedJackpots();
-      _syncOtcAvailability();
-    });
+    _clearDisallowedJackpots();
+    _syncOtcAvailability();
+    _manualEntryRevision.value++;
     _persistCurrentDraft();
   }
 
@@ -2185,25 +2172,28 @@ class _NewEntryPageState extends ConsumerState<NewEntryPage> {
                           setState(() => _autoSearchError = null),
                     )
                   else
-                    _BetTable(
-                      entries: _manualEntries,
-                      compact: false,
-                      session: _session,
-                      isOtc: _areAllReceiptPagesOtcActive,
-                      canUseOtc: _canUseOtc,
-                      onToggleOtc: _toggleOtc,
-                      onChanged: _handleManualEntriesChanged,
-                      onAdd: _addEntry,
-                      onSubmitRow: _handleManualRowSubmitted,
-                      onDelete: _removeEntry,
-                      amountFillStartIndex: _amountFillStartIndex,
-                      amountFillEndIndex: _amountFillEndIndex,
-                      onAmountFillStart: _startAmountFill,
-                      onAmountFillHover: _hoverAmountFill,
-                      onAmountFillEnd: _endAmountFill,
-                      onMobileAmountFill: _fillAmountBelow,
-                      keypadActiveControllerNotifier:
-                          _activeKeypadControllerNotifier,
+                    ValueListenableBuilder<int>(
+                      valueListenable: _manualEntryRevision,
+                      builder: (context, revision, child) => _BetTable(
+                        entries: _manualEntries,
+                        compact: false,
+                        session: _session,
+                        isOtc: _areAllReceiptPagesOtcActive,
+                        canUseOtc: _canUseOtc,
+                        onToggleOtc: _toggleOtc,
+                        onChanged: _handleManualEntriesChanged,
+                        onAdd: _addEntry,
+                        onSubmitRow: _handleManualRowSubmitted,
+                        onDelete: _removeEntry,
+                        amountFillStartIndex: _amountFillStartIndex,
+                        amountFillEndIndex: _amountFillEndIndex,
+                        onAmountFillStart: _startAmountFill,
+                        onAmountFillHover: _hoverAmountFill,
+                        onAmountFillEnd: _endAmountFill,
+                        onMobileAmountFill: _fillAmountBelow,
+                        keypadActiveControllerNotifier:
+                            _activeKeypadControllerNotifier,
+                      ),
                     ),
                 ],
               ),
@@ -2219,15 +2209,18 @@ class _NewEntryPageState extends ConsumerState<NewEntryPage> {
                     label: 'PREVIEW (RECEIPT)',
                   ),
                   const SizedBox(height: 12),
-                  _ReceiptPreview(
-                    parchiNo: _previewParchiNo,
-                    marketSession: _market == null
-                        ? ''
-                        : '${_market!.name} - ${context.trMaybe(_session)}',
-                    session: _session,
-                    lines: _receiptLines,
-                    otcPages: _activeOtcPages,
-                    compact: false,
+                  ValueListenableBuilder<int>(
+                    valueListenable: _manualEntryRevision,
+                    builder: (context, revision, child) => _ReceiptPreview(
+                      parchiNo: _previewParchiNo,
+                      marketSession: _market == null
+                          ? ''
+                          : '${_market!.name} - ${context.trMaybe(_session)}',
+                      session: _session,
+                      lines: _receiptLines,
+                      otcPages: _activeOtcPages,
+                      compact: false,
+                    ),
                   ),
                 ],
               ),
@@ -2237,22 +2230,28 @@ class _NewEntryPageState extends ConsumerState<NewEntryPage> {
         const SizedBox(height: 18),
         const _SectionTitle(number: '6.', label: 'TOTAL'),
         const SizedBox(height: 10),
-        _TotalsBar(
-          totalBets: _totalBets,
-          totalAmount: _totalAmount,
-          isOtc: _hasAnyOtcPage,
-          marketSession:
-              '${_market?.name ?? ''} - ${context.trMaybe(_session)} (${context.trMaybe(_mode)})',
+        ValueListenableBuilder<int>(
+          valueListenable: _manualEntryRevision,
+          builder: (context, revision, child) => _TotalsBar(
+            totalBets: _totalBets,
+            totalAmount: _totalAmount,
+            isOtc: _hasAnyOtcPage,
+            marketSession:
+                '${_market?.name ?? ''} - ${context.trMaybe(_session)} (${context.trMaybe(_mode)})',
+          ),
         ),
         const SizedBox(height: 20),
         const _SectionTitle(number: '7.', label: 'ACTIONS'),
         const SizedBox(height: 12),
-        _ActionBar(
-          onClear: _clearAll,
-          onSaveAndPrint: () => _save(print: true),
-          canSave: _canSave,
-          isLoading: _saving || _isLoadingData,
-          compact: false,
+        ValueListenableBuilder<int>(
+          valueListenable: _manualEntryRevision,
+          builder: (context, revision, child) => _ActionBar(
+            onClear: _clearAll,
+            onSaveAndPrint: () => _save(print: true),
+            canSave: _canSave,
+            isLoading: _saving || _isLoadingData,
+            compact: false,
+          ),
         ),
         const SizedBox(height: 20),
         const _InfoNote(),
@@ -2339,57 +2338,69 @@ class _NewEntryPageState extends ConsumerState<NewEntryPage> {
             onDelete: _removeAutoEntry,
           )
         else
-          _BetTable(
-            entries: _manualEntries,
-            compact: true,
-            session: _session,
-            isOtc: _areAllReceiptPagesOtcActive,
-            canUseOtc: _canUseOtc,
-            onToggleOtc: _toggleOtc,
-            onChanged: _handleManualEntriesChanged,
-            onAdd: _addEntry,
-            onSubmitRow: _handleManualRowSubmitted,
-            onDelete: _removeEntry,
-            amountFillStartIndex: _amountFillStartIndex,
-            amountFillEndIndex: _amountFillEndIndex,
-            onAmountFillStart: _startAmountFill,
-            onAmountFillHover: _hoverAmountFill,
-            onAmountFillEnd: _endAmountFill,
-            onMobileAmountFill: _fillAmountBelow,
-            keypadActiveControllerNotifier: _activeKeypadControllerNotifier,
+          ValueListenableBuilder<int>(
+            valueListenable: _manualEntryRevision,
+            builder: (context, revision, child) => _BetTable(
+              entries: _manualEntries,
+              compact: true,
+              session: _session,
+              isOtc: _areAllReceiptPagesOtcActive,
+              canUseOtc: _canUseOtc,
+              onToggleOtc: _toggleOtc,
+              onChanged: _handleManualEntriesChanged,
+              onAdd: _addEntry,
+              onSubmitRow: _handleManualRowSubmitted,
+              onDelete: _removeEntry,
+              amountFillStartIndex: _amountFillStartIndex,
+              amountFillEndIndex: _amountFillEndIndex,
+              onAmountFillStart: _startAmountFill,
+              onAmountFillHover: _hoverAmountFill,
+              onAmountFillEnd: _endAmountFill,
+              onMobileAmountFill: _fillAmountBelow,
+              keypadActiveControllerNotifier: _activeKeypadControllerNotifier,
+            ),
           ),
         const SizedBox(height: 16),
         const _SectionTitle(number: '5.', label: 'PREVIEW (RECEIPT)'),
         const SizedBox(height: 8),
-        _ReceiptPreview(
-          parchiNo: _previewParchiNo,
-          marketSession: _market == null
-              ? ''
-              : '${_market!.name} - ${context.trMaybe(_session)}',
-          session: _session,
-          lines: _receiptLines,
-          otcPages: _activeOtcPages,
-          compact: true,
+        ValueListenableBuilder<int>(
+          valueListenable: _manualEntryRevision,
+          builder: (context, revision, child) => _ReceiptPreview(
+            parchiNo: _previewParchiNo,
+            marketSession: _market == null
+                ? ''
+                : '${_market!.name} - ${context.trMaybe(_session)}',
+            session: _session,
+            lines: _receiptLines,
+            otcPages: _activeOtcPages,
+            compact: true,
+          ),
         ),
         const SizedBox(height: 18),
         const _SectionTitle(number: '6.', label: 'SUMMARY'),
         const SizedBox(height: 8),
-        _MobileTotalsBar(
-          totalBets: _totalBets,
-          totalAmount: _totalAmount,
-          isOtc: _hasAnyOtcPage,
-          marketSession:
-              '${_market?.name ?? ''} - ${context.trMaybe(_session)} (${context.trMaybe(_mode)})',
+        ValueListenableBuilder<int>(
+          valueListenable: _manualEntryRevision,
+          builder: (context, revision, child) => _MobileTotalsBar(
+            totalBets: _totalBets,
+            totalAmount: _totalAmount,
+            isOtc: _hasAnyOtcPage,
+            marketSession:
+                '${_market?.name ?? ''} - ${context.trMaybe(_session)} (${context.trMaybe(_mode)})',
+          ),
         ),
         const SizedBox(height: 18),
         const _SectionTitle(number: '7.', label: 'ACTIONS'),
         const SizedBox(height: 8),
-        _ActionBar(
-          onClear: _clearAll,
-          onSaveAndPrint: () => _save(print: true),
-          canSave: _canSave,
-          isLoading: _saving || _isLoadingData,
-          compact: true,
+        ValueListenableBuilder<int>(
+          valueListenable: _manualEntryRevision,
+          builder: (context, revision, child) => _ActionBar(
+            onClear: _clearAll,
+            onSaveAndPrint: () => _save(print: true),
+            canSave: _canSave,
+            isLoading: _saving || _isLoadingData,
+            compact: true,
+          ),
         ),
       ],
     );
